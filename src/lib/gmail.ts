@@ -9,6 +9,18 @@ export const GMAIL_SCOPES = [
 
 export const NOT_CONNECTED_MESSAGE = "Gmail not connected: open /api/gmail/connect";
 
+/* Test double (set only by scripts/ test runners, never by the app). */
+export type FakeGmail = {
+  address: string;
+  send(input: SendInput): Promise<SendResult>;
+  list(query: string, max: number): Promise<{ id: string; threadId: string }[]>;
+  get(id: string): Promise<InboxMessage>;
+};
+let fake: FakeGmail | null = null;
+export function useFakeGmail(f: FakeGmail | null) {
+  fake = f;
+}
+
 export function googleConfigured(): boolean {
   return !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET && redirectUri());
 }
@@ -54,8 +66,9 @@ export async function completeConnect(code: string): Promise<string> {
 export type GmailStatus = { connected: boolean; address: string | null; message: string };
 
 export async function gmailStatus(): Promise<GmailStatus> {
+  if (fake) return { connected: true, address: fake.address, message: `Gmail connected: ${fake.address} (test double)` };
   if (!dbConfigured()) return { connected: false, address: null, message: "Database not configured: DATABASE_URL is not set" };
-  if (!googleConfigured()) return { connected: false, address: null, message: "Google OAuth keys are not set yet (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)" };
+  if (!googleConfigured()) return { connected: false, address: null, message: `${NOT_CONNECTED_MESSAGE} (Google OAuth keys are not set yet)` };
   try {
     const token = await getSetting("gmail_refresh_token");
     const address = await getSetting("gmail_address");
@@ -93,6 +106,7 @@ export type SendInput = {
 export type SendResult = { gmailId: string; threadId: string; messageId: string | null };
 
 export async function sendEmail(input: SendInput): Promise<SendResult> {
+  if (fake) return fake.send(input);
   const { gmail, address } = await gmailClient();
   const headers = [
     `From: Glowleaf <${address}>`,
@@ -172,32 +186,57 @@ export type InboxMessage = {
   gmailId: string;
   threadId: string;
   date: string;
+  dateMs: number;
   from: string;
   fromEmail: string;
   subject: string;
-  text: string;
+  rfcMessageId: string | null;
+  text: string; // quoted history stripped
 };
 
-/** Latest messages received (not sent by our own address). */
+/** Message ids matching a Gmail search query (paginated, newest first). */
+export async function listMessageIds(query: string, max = 200): Promise<{ id: string; threadId: string }[]> {
+  if (fake) return fake.list(query, max);
+  const { gmail } = await gmailClient();
+  const out: { id: string; threadId: string }[] = [];
+  let pageToken: string | undefined;
+  do {
+    const res = await gmail.users.messages.list({ userId: "me", q: query, maxResults: Math.min(100, max - out.length), pageToken });
+    for (const m of res.data.messages ?? []) out.push({ id: m.id!, threadId: m.threadId! });
+    pageToken = res.data.nextPageToken ?? undefined;
+  } while (pageToken && out.length < max);
+  return out;
+}
+
+export async function getMessage(id: string): Promise<InboxMessage> {
+  if (fake) return fake.get(id);
+  const { gmail } = await gmailClient();
+  const full = await gmail.users.messages.get({ userId: "me", id, format: "full" });
+  const from = header(full.data, "From") ?? "";
+  const dateMs = Number(full.data.internalDate ?? 0);
+  return {
+    gmailId: full.data.id ?? id,
+    threadId: full.data.threadId ?? "",
+    date: new Date(dateMs).toISOString(),
+    dateMs,
+    from,
+    fromEmail: emailOf(from),
+    subject: header(full.data, "Subject") ?? "",
+    rfcMessageId: header(full.data, "Message-ID") ?? header(full.data, "Message-Id"),
+    text: stripQuoted(bodyText(full.data)),
+  };
+}
+
+/** Latest messages received (not sent by our own address). Used by /api/debug/inbox. */
 export async function listReplies(max = 10, query = "in:inbox"): Promise<InboxMessage[]> {
-  const { gmail, address } = await gmailClient();
-  const list = await gmail.users.messages.list({ userId: "me", q: `${query} -from:me`, maxResults: max * 2 });
+  const { address } = await gmailClient();
+  const ids = await listMessageIds(`${query} -from:me`, max * 2);
   const out: InboxMessage[] = [];
-  for (const m of list.data.messages ?? []) {
+  for (const m of ids) {
     if (out.length >= max) break;
-    const full = await gmail.users.messages.get({ userId: "me", id: m.id!, format: "full" });
-    const from = header(full.data, "From") ?? "";
-    const fromEmail = emailOf(from);
-    if (fromEmail === address.toLowerCase()) continue;
-    out.push({
-      gmailId: full.data.id ?? "",
-      threadId: full.data.threadId ?? "",
-      date: new Date(Number(full.data.internalDate ?? 0)).toISOString(),
-      from,
-      fromEmail,
-      subject: header(full.data, "Subject") ?? "",
-      text: stripQuoted(bodyText(full.data)),
-    });
+    const msg = await getMessage(m.id);
+    if (msg.fromEmail === address.toLowerCase()) continue;
+    out.push(msg);
   }
   return out;
 }

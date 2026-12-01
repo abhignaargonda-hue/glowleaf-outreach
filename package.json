@@ -5,10 +5,15 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test:unit": "tsx scripts/unit.mts",
+    "test:files": "tsx scripts/check-files.mts",
+    "test:e2e": "node --env-file=.env.local --import tsx scripts/e2e.mts"
   },
   "dependencies": {
+    "@google/genai": "^3.6.1",
     "@neondatabase/serverless": "^1.2.2",
+    "exceljs": "^4.4.0",
     "googleapis": "^190.0.0",
     "next": "^16.4.6",
     "react": "^19.3.1",
@@ -18,6 +23,7 @@
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "tsx": "^4.23.15",
     "typescript": "^5.9.3"
   }
 }
