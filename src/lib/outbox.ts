@@ -99,19 +99,45 @@ async function threadFor(inviteRef: number | null): Promise<{ threadId: string |
   return { threadId: rows[0]?.gmail_thread_id ?? null, inReplyTo: rows[0]?.last_rfc_message_id ?? null };
 }
 
+const SENT_FLAG: Partial<Record<OutKind, string>> = {
+  reminder: "reminder_used",
+  counter: "counter_used",
+  clarification: "clarification_used",
+  fee_confirm: "fee_confirm_used",
+};
+
 async function deliver(messageRef: number, m: OutInput): Promise<SendOutcome> {
   const isCreator = CREATOR_KINDS.has(m.kind);
   const thread = isCreator ? await threadFor(m.inviteRef) : { threadId: null, inReplyTo: null };
   try {
-    const r = await sendEmail({ to: m.to, subject: m.subject, body: m.body, threadId: thread.threadId, inReplyTo: thread.inReplyTo });
+    let r;
+    let newThread = false;
+    try {
+      r = await sendEmail({ to: m.to, subject: m.subject, body: m.body, threadId: thread.threadId, inReplyTo: thread.inReplyTo });
+    } catch (e) {
+      // The stored thread is not in this Gmail account (e.g. Gmail was reconnected): send as a new email, same subject.
+      if (!thread.threadId || !/Requested entity was not found|not found/i.test((e as Error).message)) throw e;
+      await logEvent("warn", `Thread for ${m.subject} not found in Gmail; sending as a new email.`, m.uploadId);
+      r = await sendEmail({ to: m.to, subject: m.subject, body: m.body, threadId: null, inReplyTo: null });
+      newThread = true;
+    }
     await q(
       `UPDATE messages SET status = 'sent', attempts = attempts + 1, sent_at = now(), gmail_message_id = $2, gmail_thread_id = $3, error = NULL WHERE id = $1`,
       [messageRef, r.gmailId, r.threadId],
     );
     if (isCreator && m.inviteRef) {
+      // Only an email that was actually sent counts: it uses up its one-time step and starts the next timer.
+      const flag = SENT_FLAG[m.kind];
+      const setsOffer = m.kind === "offer" || m.kind === "counter" || m.kind === "fee_confirm";
       await q(
-        `UPDATE invites SET gmail_thread_id = COALESCE(gmail_thread_id, $2), last_rfc_message_id = COALESCE($3, last_rfc_message_id) WHERE id = $1`,
-        [m.inviteRef, r.threadId || null, r.messageId],
+        `UPDATE invites SET
+            gmail_thread_id = CASE WHEN $4 THEN $2 ELSE COALESCE(gmail_thread_id, $2) END,
+            last_rfc_message_id = CASE WHEN $4 THEN $3 ELSE COALESCE($3, last_rfc_message_id) END,
+            last_sent_at = now()
+            ${flag ? `, ${flag} = true` : ""}
+            ${setsOffer && m.fee !== null ? `, offered_fee = ${Number(m.fee)}` : ""}
+          WHERE id = $1`,
+        [m.inviteRef, r.threadId || null, r.messageId, newThread],
       );
     }
     return { status: "sent", messageRef };

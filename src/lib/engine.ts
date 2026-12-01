@@ -115,7 +115,7 @@ async function sendPendingOffers(deadline: number): Promise<number> {
         const mail = await composeCreatorEmail("offer", inv, fee);
         const r = await sendGuarded({ kind: "offer", uploadId: inv.upload_id, inviteRef: inv.id, to: inv.creator_email, subject: mail.subject, body: mail.body, fee, draftedBy: mail.draftedBy, note: mail.note });
         if (r.status !== "blocked") {
-          await q(`UPDATE invites SET offered_fee = $2, last_sent_at = now(), last_action = $3 WHERE id = $1`, [inv.id, fee, `Offer sent at ${fee}${r.status === "failed" ? " (send failed, will retry)" : ""}`]);
+          await q(`UPDATE invites SET last_action = $2 WHERE id = $1`, [inv.id, r.status === "sent" ? `Offer sent at ${fee}` : `Offer at ${fee}: send failed, will retry on the next check`]);
           if (r.status === "sent") sent++;
         } else {
           await q(`UPDATE invites SET last_action = $2 WHERE id = $1`, [inv.id, `Offer blocked: ${r.reason}`]);
@@ -255,18 +255,9 @@ async function applyReply(inv: Invite, msg: InboxMessage, label: AiLabel): Promi
     return action;
   }
 
-  const set = d.set;
-  await q(
-    `UPDATE invites SET
-        offered_fee = COALESCE($2, offered_fee),
-        counter_used = counter_used OR $3,
-        clarification_used = clarification_used OR $4,
-        fee_confirm_used = fee_confirm_used OR $5,
-        last_sent_at = CASE WHEN $6 THEN now() ELSE last_sent_at END,
-        last_action = $7
-      WHERE id = $1`,
-    [inv.id, set.offered ?? null, !!set.counter_used, !!set.clarification_used, !!set.fee_confirm_used, sentToCreator, action],
-  );
+  // offered fee, one-time steps and the timer are updated by the outbox only once the email is actually sent
+  void sentToCreator;
+  await q(`UPDATE invites SET last_action = $2 WHERE id = $1`, [inv.id, action]);
   if (closing) await closeInvite(inv.id, d.newStatus, d.finalFee, action);
   return action;
 }
@@ -340,6 +331,7 @@ async function runTimers(skip: Set<number>): Promise<{ reminders: number; noResp
   let noResponse = 0;
   const due = await q<Invite>(
     `${INVITE_SELECT} AND i.status = 'waiting' AND i.last_sent_at IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.invite_ref = i.id AND m.direction = 'out' AND m.status IN ('pending', 'failed') AND m.attempts < 2)
        AND ((NOT i.reminder_used AND i.last_sent_at <= now() - make_interval(mins => $1))
          OR (i.reminder_used AND i.last_sent_at <= now() - make_interval(mins => $2)))
      ORDER BY i.last_sent_at LIMIT 50`,
@@ -350,10 +342,15 @@ async function runTimers(skip: Set<number>): Promise<{ reminders: number; noResp
     if (!inv.reminder_used) {
       const mail = await composeCreatorEmail("reminder", inv, inv.offered_fee);
       const r = await sendGuarded({ kind: "reminder", uploadId: inv.upload_id, inviteRef: inv.id, to: inv.creator_email, subject: mail.subject, body: mail.body, fee: inv.offered_fee, draftedBy: mail.draftedBy, note: mail.note });
-      await q(`UPDATE invites SET reminder_used = true, last_sent_at = now(), last_action = $2 WHERE id = $1 AND status = 'waiting'`, [
-        inv.id,
-        r.status === "blocked" ? `Reminder blocked: ${r.reason}` : `Reminder sent after ${R} min with no reply`,
-      ]);
+      if (r.status === "blocked" && r.reason !== "duplicate action") {
+        // can never be sent (e.g. do-not-email): count it so the invitation can still reach NO_RESPONSE
+        await q(`UPDATE invites SET reminder_used = true, last_sent_at = now(), last_action = $2 WHERE id = $1 AND status = 'waiting'`, [inv.id, `Reminder blocked: ${r.reason}`]);
+      } else {
+        await q(`UPDATE invites SET last_action = $2 WHERE id = $1`, [
+          inv.id,
+          r.status === "sent" ? `Reminder sent after ${R} min with no reply` : `Reminder send failed, will retry on the next check`,
+        ]);
+      }
       if (r.status === "sent") reminders++;
     } else {
       await closeInvite(inv.id, "NO_RESPONSE", null, `No reply ${N} min after the reminder: no response`);

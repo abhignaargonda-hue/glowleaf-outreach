@@ -23,10 +23,16 @@ const sent: Sent[] = [];
 const inbox = new Map<string, InboxMessage>();
 let seq = 0;
 let clock = Date.now();
+let failSends = 0;
 
 useFakeGmail({
   address: OUR,
   async send(input) {
+    if (failSends > 0) {
+      failSends--;
+      throw new Error("simulated Gmail API error");
+    }
+    if (input.threadId === "thread-gone") throw new Error("Requested entity was not found.");
     const id = `out-${++seq}`;
     const threadId = input.threadId || `thread-${seq}`;
     sent.push({ ...input, id, threadId, at: Date.now() });
@@ -358,6 +364,33 @@ async function main() {
   await step("B9 summary never sent twice", async () => {
     assert.equal(sent.filter((m) => m.subject === "Creator outreach summary").length, 2);
   });
+
+  console.log("Send failures");
+  {
+    // fresh one-invite upload
+    const p2 = "/tmp/glowleaf-e2e2.xlsx";
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet("Creators").addRows([["creator_id", "name", "email", "niche", "standard_fee", "max_fee"], ["C1", "Zed", "zed@test.example", "x", 10000, 14000]]);
+    wb.addWorksheet("Invitations").addRows([["invite_id", "creator_id", "campaign", "deliverables", "post_deadline", "manager_email"], ["INV-001", "C1", "Glow Serum Launch", "1 Reel", "2026-12-15", "manager@test.example"]]);
+    await wb.xlsx.writeFile(p2);
+    const u2 = (await handleUpload({ name: "u2.xlsx", bytes: fs.readFileSync(p2).buffer as ArrayBuffer })).body as { upload_id: number };
+    await setLastSentMinutesAgo(u2.upload_id, "INV-001", 31);
+    failSends = 1;
+    await runTick();
+    await step("Failed reminder does not count (not used, timer not restarted)", async () => {
+      const r = (await q(`SELECT reminder_used, last_sent_at < now() - interval '30 minutes' AS old FROM invites WHERE upload_id = $1`, [u2.upload_id]))[0];
+      assert.equal(r.reminder_used, false);
+      assert.equal(r.old, true);
+    });
+    await q(`UPDATE invites SET gmail_thread_id = 'thread-gone' WHERE upload_id = $1`, [u2.upload_id]);
+    await runTick();
+    await step("Retry on next check; missing thread -> sent as new email, same subject; now counts", async () => {
+      const r = (await q(`SELECT reminder_used, gmail_thread_id FROM invites WHERE upload_id = $1`, [u2.upload_id]))[0];
+      assert.equal(r.reminder_used, true);
+      assert.notEqual(r.gmail_thread_id, "thread-gone");
+      assert.equal(sentTo("zed@test.example").filter((m) => m.subject === "[INV-001] Reminder: Collaboration offer").length, 1);
+    });
+  }
 
   console.log("Guards");
   await step("Guard 1: no email to a do-not-email address", async () => {
