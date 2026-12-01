@@ -42,6 +42,12 @@ export async function uploadDetails(uploadId: number) {
         standard_fee: i.standard_fee,
         max_fee: i.max_fee,
         last_action: i.last_action,
+        last_sent_at: i.last_sent_at,
+        closed_at: i.closed_at,
+        reminder_used: i.reminder_used,
+        counter_used: i.counter_used,
+        clarification_used: i.clarification_used,
+        fee_confirm_used: i.fee_confirm_used,
         next_timer,
       };
     }),
@@ -72,7 +78,14 @@ export async function pageState() {
     `SELECT m.id, m.created_at, m.from_email, m.subject, m.body, m.ai_label, m.rule_row, m.status, m.note, m.upload_id, i.invite_id
        FROM messages m LEFT JOIN invites i ON i.id = m.invite_ref WHERE m.direction = 'in' ORDER BY m.created_at DESC LIMIT 200`,
   );
-  const events = await q(`SELECT created_at, level, text FROM events ORDER BY id DESC LIMIT 50`);
+  const events = await q(`SELECT created_at, level, text, upload_id FROM events ORDER BY id DESC LIMIT 300`);
+  const uploads = await q(
+    `SELECT u.id, u.filename, u.status, u.created_at, u.completed_at, jsonb_array_length(u.errors) AS error_count,
+            (SELECT min(campaign) FROM invites i WHERE i.upload_id = u.id) AS campaign,
+            (SELECT count(*)::int FROM invites i WHERE i.upload_id = u.id) AS total,
+            (SELECT count(*)::int FROM invites i WHERE i.upload_id = u.id AND i.status <> 'waiting') AS closed
+       FROM uploads u ORDER BY u.id DESC LIMIT 50`,
+  );
   const dne = await q(`SELECT email FROM do_not_email ORDER BY created_at DESC`);
-  return { ...base, upload, outbox, inbox, events, do_not_email: dne.map((d) => d.email) };
+  return { ...base, upload, uploads, outbox, inbox, events, do_not_email: dne.map((d) => d.email) };
 }
