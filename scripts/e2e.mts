@@ -392,6 +392,28 @@ async function main() {
     });
   }
 
+  {
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet("Creators").addRows([["creator_id", "name", "email", "niche", "standard_fee", "max_fee"], ["C1", "Yan", "yan@test.example", "x", 10000, 14000]]);
+    wb.addWorksheet("Invitations").addRows([["invite_id", "creator_id", "campaign", "deliverables", "post_deadline", "manager_email"], ["INV-001", "C1", "Glow Serum Launch", "1 Reel", "2026-12-15", "manager3@test.example"]]);
+    await wb.xlsx.writeFile("/tmp/glowleaf-e2e3.xlsx");
+    const u3 = (await handleUpload({ name: "u3.xlsx", bytes: fs.readFileSync("/tmp/glowleaf-e2e3.xlsx").buffer as ArrayBuffer })).body as { upload_id: number };
+    await setLastSentMinutesAgo(u3.upload_id, "INV-001", 31);
+    failSends = 1;
+    await runTick(); // first attempt fails
+    failSends = 1;
+    await runTick(); // retry fails too
+    await step("Reminder failing after its retry is counted as used", async () => {
+      assert.equal((await q(`SELECT reminder_used FROM invites WHERE upload_id = $1`, [u3.upload_id]))[0].reminder_used, true);
+    });
+    await setLastSentMinutesAgo(u3.upload_id, "INV-001", 61);
+    await runTick();
+    await step("...so it reaches NO_RESPONSE and the summary is sent", async () => {
+      assert.equal((await status(u3.upload_id, "INV-001")).status, "NO_RESPONSE");
+      assert.ok(sent.some((m) => m.to === "manager3@test.example" && m.body === "INV-001 | NO_RESPONSE | -"));
+    });
+  }
+
   console.log("Guards");
   await step("Guard 1: no email to a do-not-email address", async () => {
     const inv = (await q(`SELECT id FROM invites WHERE upload_id = $1 AND invite_id = 'INV-010'`, [U]))[0];

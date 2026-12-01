@@ -198,7 +198,17 @@ export async function retryFailed(): Promise<number> {
     }
     const out = await deliver(r.id, m);
     if (out.status === "sent") n++;
-    else await logEvent("error", `Retry failed (${m.kind} to ${m.to}); giving up on this email.`, m.uploadId);
+    else {
+      await logEvent("error", `Retry failed (${m.kind} to ${m.to}); giving up on this email.`, m.uploadId);
+      if (m.kind === "reminder" && m.inviteRef) {
+        // Count the reminder as used so the invitation can still reach NO_RESPONSE and the summary goes out.
+        await q(
+          `UPDATE invites SET reminder_used = true, last_sent_at = now(), last_action = 'Reminder failed twice: counted as used' WHERE id = $1 AND status = 'waiting'`,
+          [m.inviteRef],
+        );
+        await logEvent("warn", `Reminder for ${m.subject.slice(0, 12)} could not be sent after a retry; counted as used so the no-response timer can run.`, m.uploadId);
+      }
+    }
   }
   return n;
 }
