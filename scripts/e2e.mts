@@ -181,6 +181,8 @@ async function main() {
   const R = (inv: string, n: number, text: string, label: unknown, opts?: { inThread?: boolean; subject?: string; from?: string }) =>
     reply(threadOf, inv, opts?.from ?? `c${n}@test.example`, text, label, opts);
 
+  // offers go out one at a time (3 s apart); leftovers go on the next check
+  for (let k = 0; k < 5 && sent.filter((s) => s.subject.includes("Collaboration offer")).length < 13; k++) await runTick();
   await step("13 offers sent at S, one per invitation", async () => {
     const offers = sent.filter((s) => s.subject.includes("Collaboration offer"));
     assert.equal(offers.length, 13);

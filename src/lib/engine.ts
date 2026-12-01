@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import { ensureSchema, q, logEvent, type Row } from "./db";
-import { gmailStatus, listMessageIds, getMessage, type InboxMessage } from "./gmail";
+import { gmailStatus, listMessageIds, getMessage, moveSpamToInbox, type InboxMessage } from "./gmail";
 import { classifyReply, draftBody, geminiConfigured } from "./ai";
 import { decide, CLOSED, uncoveredRights, type AiLabel, type InviteState, type Status } from "./rules";
 import { creatorSubject, creatorTemplate, escalationBody, escalationSubject, SUMMARY_SUBJECT, type CreatorKind } from "./templates";
@@ -102,11 +102,13 @@ async function sendPendingOffers(deadline: number): Promise<number> {
      ORDER BY i.upload_id, i.sheet_order LIMIT 30`,
   );
   let sent = 0;
-  // draft in small parallel batches (each AI draft has an 8-second limit)
-  for (let k = 0; k < pending.length && Date.now() < deadline; k += 5) {
-    const batch = pending.slice(k, k + 5);
-    await Promise.all(
-      batch.map(async (inv) => {
+  // one offer at a time with a 3-second pause between sends; anything left over goes out on the next check
+  let first = true;
+  for (const inv of pending) {
+    if (Date.now() > deadline) break;
+    if (!first) await new Promise((r) => setTimeout(r, 3000));
+    first = false;
+    await (async () => {
         if (await isDoNotEmail(inv.creator_email)) {
           await closeInvite(inv.id, "DECLINED", null, "Creator is on the do-not-email list: not contacted");
           return;
@@ -120,8 +122,7 @@ async function sendPendingOffers(deadline: number): Promise<number> {
         } else {
           await q(`UPDATE invites SET last_action = $2 WHERE id = $1`, [inv.id, `Offer blocked: ${r.reason}`]);
         }
-      }),
-    );
+    })();
   }
   return sent;
 }
@@ -267,7 +268,8 @@ async function readReplies(deadline: number, ourAddress: string): Promise<{ proc
   const since = await q(`SELECT min(created_at) AS t FROM uploads WHERE status = 'accepted' AND created_at > now() - interval '30 days'`);
   if (!since[0]?.t) return { processed: 0, ignored: 0, pendingInvites };
   const afterSec = Math.floor(new Date(since[0].t).getTime() / 1000) - 60;
-  const ids = await listMessageIds(`-from:me -in:sent -in:drafts -in:chats after:${afterSec}`, 300);
+  // reads the inbox and Spam (never Trash)
+  const ids = await listMessageIds(`-from:me -in:sent -in:drafts -in:chats -in:trash after:${afterSec}`, 300, true);
   if (!ids.length) return { processed: 0, ignored: 0, pendingInvites };
   const known = await q<{ gmail_message_id: string }>(`SELECT gmail_message_id FROM messages WHERE gmail_message_id = ANY($1)`, [ids.map((x) => x.id)]);
   const knownSet = new Set(known.map((k) => k.gmail_message_id));
@@ -318,6 +320,14 @@ async function readReplies(deadline: number, ourAddress: string): Promise<{ proc
     if (!fresh) continue;
     await applyReply(fresh, msg, label);
     processed++;
+    if (msg.labelIds?.includes("SPAM")) {
+      try {
+        await moveSpamToInbox(msg.gmailId);
+        await logEvent("info", `Moved ${fresh.invite_id} reply from ${msg.fromEmail} out of Spam into the inbox.`, fresh.upload_id);
+      } catch (e) {
+        await logEvent("warn", `Could not move a reply out of Spam: ${(e as Error).message}`, fresh.upload_id);
+      }
+    }
   }
   return { processed, ignored, pendingInvites };
 }

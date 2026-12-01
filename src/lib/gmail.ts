@@ -192,16 +192,17 @@ export type InboxMessage = {
   subject: string;
   rfcMessageId: string | null;
   text: string; // quoted history stripped
+  labelIds?: string[];
 };
 
 /** Message ids matching a Gmail search query (paginated, newest first). */
-export async function listMessageIds(query: string, max = 200): Promise<{ id: string; threadId: string }[]> {
+export async function listMessageIds(query: string, max = 200, includeSpamTrash = false): Promise<{ id: string; threadId: string }[]> {
   if (fake) return fake.list(query, max);
   const { gmail } = await gmailClient();
   const out: { id: string; threadId: string }[] = [];
   let pageToken: string | undefined;
   do {
-    const res = await gmail.users.messages.list({ userId: "me", q: query, maxResults: Math.min(100, max - out.length), pageToken });
+    const res = await gmail.users.messages.list({ userId: "me", q: query, maxResults: Math.min(100, max - out.length), pageToken, includeSpamTrash });
     for (const m of res.data.messages ?? []) out.push({ id: m.id!, threadId: m.threadId! });
     pageToken = res.data.nextPageToken ?? undefined;
   } while (pageToken && out.length < max);
@@ -223,8 +224,16 @@ export async function getMessage(id: string): Promise<InboxMessage> {
     fromEmail: emailOf(from),
     subject: header(full.data, "Subject") ?? "",
     rfcMessageId: header(full.data, "Message-ID") ?? header(full.data, "Message-Id"),
+    labelIds: full.data.labelIds ?? [],
     text: stripQuoted(bodyText(full.data)),
   };
+}
+
+/** Moves a message out of Spam into the inbox. */
+export async function moveSpamToInbox(id: string): Promise<void> {
+  if (fake) return;
+  const { gmail } = await gmailClient();
+  await gmail.users.messages.modify({ userId: "me", id, requestBody: { removeLabelIds: ["SPAM"], addLabelIds: ["INBOX"] } });
 }
 
 /** Latest messages received (not sent by our own address). Used by /api/debug/inbox. */
