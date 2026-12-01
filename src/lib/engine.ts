@@ -130,6 +130,12 @@ async function sendPendingOffers(deadline: number): Promise<number> {
 
 type Match = { invite: Invite } | { ignored: string };
 
+/** For matching replies only: lowercase and drop any +tag before @ (abc+x@gmail.com == ABC@gmail.com). */
+export function normalizeSender(email: string): string {
+  return email.trim().toLowerCase().replace(/\+[^@]*@/, "@");
+}
+const sameSender = (a: string, b: string) => normalizeSender(a) === normalizeSender(b);
+
 async function matchReply(msg: InboxMessage, ourAddress: string): Promise<Match> {
   if (msg.fromEmail === ourAddress) return { ignored: "sent by our own address" };
   // 1) by Gmail thread
@@ -139,7 +145,7 @@ async function matchReply(msg: InboxMessage, ourAddress: string): Promise<Match>
     [msg.threadId],
   );
   if (byThread.length) {
-    const mine = byThread.find((i) => i.creator_email === msg.fromEmail);
+    const mine = byThread.find((i) => sameSender(i.creator_email, msg.fromEmail));
     if (mine) return { invite: mine };
     return { ignored: `in an invitation thread but not from the invited creator (${byThread[0].invite_id})` };
   }
@@ -147,9 +153,9 @@ async function matchReply(msg: InboxMessage, ourAddress: string): Promise<Match>
   const ids = [...msg.subject.matchAll(/\[(INV-[^\]\s]+)\]/gi)].map((m) => m[1].toUpperCase());
   for (const id of ids) {
     const rows = await q<Invite>(
-      `${INVITE_SELECT} AND upper(i.invite_id) = $1 AND c.email = $2 AND u.created_at <= to_timestamp($3 / 1000.0)
+      `${INVITE_SELECT} AND upper(i.invite_id) = $1 AND regexp_replace(lower(trim(c.email)), '\\+[^@]*@', '@') = $2 AND u.created_at <= to_timestamp($3 / 1000.0)
        ORDER BY (u.completed_at IS NULL) DESC, u.created_at DESC LIMIT 1`,
-      [id, msg.fromEmail, msg.dateMs],
+      [id, normalizeSender(msg.fromEmail), msg.dateMs],
     );
     if (rows.length) return { invite: rows[0] };
   }
