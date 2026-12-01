@@ -1,4 +1,4 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { validateLabel, type AiLabel } from "./rules";
 import type { CreatorKind } from "./templates";
 
@@ -192,7 +192,7 @@ export async function draftBody(input: DraftInput): Promise<{ body: string } | {
     `Never mention exclusivity, usage rights, ads or content reuse. No subject line. Under 600 characters. Sign off as "Glowleaf Partnerships".`;
   try {
     const res = await withTimeout(
-      ai().models.generateContent({ model: geminiModel(), contents: prompt, config: { temperature: 0.4 } }),
+      ai().models.generateContent({ model: geminiModel(), contents: prompt, config: { temperature: 0.4, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } }),
       8000,
       "Gemini drafting",
     );

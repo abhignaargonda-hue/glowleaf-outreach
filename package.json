@@ -8,7 +8,8 @@
     "start": "next start",
     "test:unit": "tsx scripts/unit.mts",
     "test:files": "tsx scripts/check-files.mts",
-    "test:e2e": "node --env-file=.env.local --import tsx scripts/e2e.mts"
+    "test:e2e": "AI_DRAFTING=off node --env-file=.env.local --import tsx scripts/e2e.mts",
+    "test:gemini": "node --env-file=.env.local --import tsx scripts/gemini-check.mts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
