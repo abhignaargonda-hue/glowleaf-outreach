@@ -164,6 +164,45 @@ async function matchReply(msg: InboxMessage, ourAddress: string): Promise<Match>
   return { ignored: "not related to any invitation" };
 }
 
+/* ---------------- bounces ---------------- */
+
+const BOUNCE_SENDER = /^(mailer-daemon|postmaster)@/i;
+const BOUNCE_REASONS = [/You have reached a limit for sending mail[^\n]*/i, /Message blocked[^\n]*/i, /Address not found[^\n]*/i, /The email account that you tried to reach[^\n]*/i, /(550|552|553|554)[ .\d]*[^\n]*/];
+
+export function isBounce(msg: InboxMessage): boolean {
+  return BOUNCE_SENDER.test(msg.fromEmail) || /Mail Delivery (Subsystem|System)/i.test(msg.from);
+}
+
+export function bounceReason(text: string): string {
+  for (const re of BOUNCE_REASONS) {
+    const m = text.match(re);
+    if (m) return m[0].trim().slice(0, 300);
+  }
+  const line = text.split(/\n/).map((l) => l.replace(/^\*+|\*+$/g, "").trim()).find((l) => l.length > 10);
+  return (line ?? "Delivery failed").slice(0, 300);
+}
+
+/** Marks the outgoing email in the bounced thread as "bounced" and logs the reason. Returns true if handled. */
+async function handleBounce(msg: InboxMessage): Promise<boolean> {
+  if (!isBounce(msg)) return false;
+  const out = await q(
+    `SELECT id, to_email, subject, upload_id FROM messages
+      WHERE direction = 'out' AND status = 'sent' AND gmail_thread_id = $1 AND sent_at <= to_timestamp($2 / 1000.0)
+      ORDER BY sent_at DESC LIMIT 1`,
+    [msg.threadId, msg.dateMs + 60000],
+  );
+  if (!out.length) return false; // not a thread we sent to: handled as an ordinary ignored message
+  const reason = bounceReason(msg.text);
+  await q(`UPDATE messages SET status = 'bounced', error = $2 WHERE id = $1`, [out[0].id, `Bounced: ${reason}`]);
+  await q(
+    `INSERT INTO messages (direction, kind, upload_id, from_email, subject, body, status, gmail_message_id, gmail_thread_id, note, created_at)
+     VALUES ('in', 'bounce', $1, $2, $3, $4, 'ignored', $5, $6, $7, to_timestamp($8 / 1000.0)) ON CONFLICT (gmail_message_id) DO NOTHING`,
+    [out[0].upload_id, msg.fromEmail, msg.subject, msg.text, msg.gmailId, msg.threadId, `Bounce for "${out[0].subject}" to ${out[0].to_email}`, msg.dateMs],
+  );
+  await logEvent("error", `Email bounced: "${out[0].subject}" to ${out[0].to_email}. Reason: ${reason}`, out[0].upload_id);
+  return true;
+}
+
 function describeRights(label: AiLabel, deliverables: string): string {
   const r = uncoveredRights(label, deliverables);
   const parts = [];
@@ -291,6 +330,10 @@ async function readReplies(deadline: number, ourAddress: string): Promise<{ proc
   const stalled = new Set<number>(); // invitations whose earlier reply could not be labelled
   for (const msg of msgs) {
     if (Date.now() > deadline) break;
+    if (await handleBounce(msg)) {
+      ignored++;
+      continue;
+    }
     const match = await matchReply(msg, ourAddress);
     if ("ignored" in match) {
       await q(

@@ -158,3 +158,4 @@ tr.detail td { background: #faf9f5; }
   .side .brand, .side-foot { display: none; }
   .nav { width: auto; }
 }
+.tag.bounced { background: #ffe5e0; color: #b42318; }

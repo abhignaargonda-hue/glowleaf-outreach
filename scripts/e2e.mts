@@ -416,6 +416,47 @@ async function main() {
     });
   }
 
+  console.log("Bounces");
+  {
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet("Creators").addRows([["creator_id", "name", "email", "niche", "standard_fee", "max_fee"], ["C1", "Bo", "bo@test.example", "x", 10000, 14000], ["C2", "Cy", "cy@test.example", "x", 10000, 14000]]);
+    wb.addWorksheet("Invitations").addRows([
+      ["invite_id", "creator_id", "campaign", "deliverables", "post_deadline", "manager_email"],
+      ["INV-001", "C1", "Glow Serum Launch", "1 Reel", "2026-12-15", "manager4@test.example"],
+      ["INV-002", "C2", "Glow Serum Launch", "1 Reel", "2026-12-15", "manager4@test.example"],
+    ]);
+    await wb.xlsx.writeFile("/tmp/glowleaf-e2e4.xlsx");
+    const u4 = (await handleUpload({ name: "u4.xlsx", bytes: fs.readFileSync("/tmp/glowleaf-e2e4.xlsx").buffer as ArrayBuffer })).body as { upload_id: number };
+    await runTick();
+    const bounce = (to: string, text: string) => {
+      const offer = sent.find((m) => m.to === to && m.subject.includes("Collaboration offer"))!;
+      const id = `in-${++seq}`;
+      clock += 1000;
+      inbox.set(id, { gmailId: id, threadId: offer.threadId, date: new Date(clock).toISOString(), dateMs: clock, from: "Mail Delivery Subsystem <mailer-daemon@googlemail.com>", fromEmail: "mailer-daemon@googlemail.com", subject: "Delivery Status Notification (Failure)", rfcMessageId: null, text });
+    };
+    bounce("bo@test.example", "** Message blocked **\nYour message to bo@test.example has been blocked.");
+    bounce("cy@test.example", "You have reached a limit for sending mail. Your message was not sent.");
+    const sentBefore = sent.length;
+    await runTick();
+    await step("Bounce marks the outgoing email 'bounced' with the reason", async () => {
+      const rows = await q(`SELECT to_email, status, error FROM messages WHERE direction = 'out' AND upload_id = $1 AND kind = 'offer' ORDER BY to_email`, [u4.upload_id]);
+      assert.deepEqual(rows.map((r) => r.status), ["bounced", "bounced"]);
+      assert.match(rows[0].error, /Message blocked/);
+      assert.match(rows[1].error, /reached a limit for sending mail/);
+    });
+    await step("Bounce logs an error in the Activity log", async () => {
+      const ev = await q(`SELECT text FROM events WHERE level = 'error' AND upload_id = $1 AND text LIKE 'Email bounced%'`, [u4.upload_id]);
+      assert.equal(ev.length, 2);
+    });
+    await step("Bounce changes no status and sends nothing", async () => {
+      assert.equal((await status(u4.upload_id, "INV-001")).status, "waiting");
+      assert.equal((await status(u4.upload_id, "INV-002")).status, "waiting");
+      assert.equal(sent.length, sentBefore);
+      const inb = await q(`SELECT status FROM messages WHERE direction = 'in' AND kind = 'bounce' AND upload_id = $1`, [u4.upload_id]);
+      assert.equal(inb.length, 2);
+    });
+  }
+
   console.log("Guards");
   await step("Guard 1: no email to a do-not-email address", async () => {
     const inv = (await q(`SELECT id FROM invites WHERE upload_id = $1 AND invite_id = 'INV-010'`, [U]))[0];
