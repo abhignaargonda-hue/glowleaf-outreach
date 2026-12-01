@@ -5,37 +5,30 @@ import { useCallback, useEffect, useRef, useState } from "react";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type State = any;
 
-const fmt = (t?: string | null) => (t ? new Date(t).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "");
-
-const STATUS_COLOR: Record<string, string> = {
-  CONFIRMED: "#1e7d3a",
-  DECLINED: "#9a3a2a",
-  NO_RESPONSE: "#6b6b6b",
-  ESCALATED: "#a86400",
-  waiting: "#2a5d9a",
-};
+const fmt = (t?: string | null) => (t ? new Date(t).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "");
+const inr = (n?: number | null) => (n === null || n === undefined ? "-" : "₹" + Number(n).toLocaleString("en-IN"));
 
 export default function Dashboard() {
   const [state, setState] = useState<State | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [lastCheck, setLastCheck] = useState<any>(null);
   const [uploadResult, setUploadResult] = useState<any>(null);
+  const [fileName, setFileName] = useState("");
+  const [tab, setTab] = useState<"outbox" | "inbox">("outbox");
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     try {
-      const r = await fetch("/api/state", { cache: "no-store" });
-      setState(await r.json());
-    } catch (e) {
-      setState((s: State) => ({ ...(s ?? {}), load_error: String(e) }));
+      setState(await (await fetch("/api/state", { cache: "no-store" })).json());
+    } catch {
+      /* keep last state */
     }
   }, []);
 
   const check = useCallback(async () => {
-    setBusy("Running check…");
+    setBusy("Checking");
     try {
-      const r = await fetch("/api/tick", { method: "POST" });
-      setLastCheck({ at: new Date().toISOString(), ...(await r.json()) });
+      setLastCheck({ at: new Date().toISOString(), ...(await (await fetch("/api/tick", { method: "POST" })).json()) });
     } catch (e) {
       setLastCheck({ at: new Date().toISOString(), ok: false, message: String(e) });
     }
@@ -54,208 +47,304 @@ export default function Dashboard() {
     e.preventDefault();
     const f = fileRef.current?.files?.[0];
     if (!f) return;
-    setBusy("Uploading…");
+    setBusy("Uploading");
     const fd = new FormData();
     fd.append("file", f);
     try {
-      const r = await fetch("/api/upload", { method: "POST", body: fd });
-      setUploadResult(await r.json());
+      setUploadResult(await (await fetch("/api/upload", { method: "POST", body: fd })).json());
     } catch (err) {
       setUploadResult({ status: "rejected", errors: [String(err)] });
     }
     if (fileRef.current) fileRef.current.value = "";
+    setFileName("");
     await load();
     setBusy(null);
   }
 
   const up = state?.upload;
+  const accepted = up?.status === "accepted";
+  const invites: any[] = accepted ? up.invites : [];
+  const count = (s: string) => invites.filter((i) => i.status === s).length;
+  const closed = invites.length - count("waiting");
+  const pct = invites.length ? Math.round((closed / invites.length) * 100) : 0;
   const errors: any[] = up?.status === "rejected" ? up.errors : [];
+  const outbox: any[] = state?.outbox ?? [];
+  const inbox: any[] = state?.inbox ?? [];
 
   return (
-    <main style={{ maxWidth: 1180, margin: "0 auto" }}>
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8 }}>
-        <h1 style={{ margin: "0 0 4px" }}>Glowleaf Creator Outreach</h1>
-        <span style={{ color: "#666", fontSize: 13 }}>{busy ?? (lastCheck ? `Last check ${fmt(lastCheck.at)}: ${lastCheck.message}` : "")}</span>
-      </header>
-
-      {/* 7. Run check + Gmail status */}
-      <section style={box}>
-        <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-          <button onClick={check} disabled={!!busy} style={btn}>
-            Run check now
+    <div className="wrap">
+      {/* top bar: brand, Gmail status, run check */}
+      <div className="top">
+        <div className="brand">
+          <span className="mark">
+            <i />
+          </span>
+          Glowleaf Outreach
+        </div>
+        <div className="top-right">
+          <span className="pill">
+            <span className={`dot ${state?.gmail?.connected ? "on" : "off"}`} />
+            {state?.gmail?.message ?? "Loading…"}
+            {state?.gmail && !state.gmail.connected && <a href="/api/gmail/connect">Connect</a>}
+          </span>
+          <span className="pill">
+            <span className={`dot ${state?.ai?.configured ? "on" : "off"}`} />
+            AI {state?.ai?.configured ? state.ai.model : "not set"}
+          </span>
+          <button className="btn" onClick={check} disabled={!!busy}>
+            {busy === "Checking" ? "Checking…" : "Run check now"}
           </button>
-          <span>
-            <strong>Gmail:</strong> {state?.gmail?.message ?? "…"}
-            {state?.gmail && !state.gmail.connected && (
+        </div>
+      </div>
+
+      {/* hero + upload */}
+      <div className="hero">
+        <section className="panel blue">
+          <div className="eyebrow">{accepted ? `Upload #${up.upload_id} · ${up.filename}` : "No campaign running"}</div>
+          <h1>
+            {accepted ? (
               <>
-                {" "}
-                (<a href="/api/gmail/connect">connect</a>)
+                {invites[0]?.campaign || "Campaign"}: <em>{closed} of {invites.length}</em> settled
+              </>
+            ) : (
+              <>
+                Upload a roster. <em>Every creator</em> gets a clear answer.
               </>
             )}
-          </span>
-          <span style={{ color: "#666", fontSize: 13 }}>
-            AI: {state?.ai?.configured ? state.ai.model : "GEMINI_API_KEY not set"} · reminder after {state?.timers?.reminder_minutes} min, no response{" "}
-            {state?.timers?.no_response_minutes} min after reminder · page refreshes and checks every 20 s
-          </span>
-        </div>
-        {state?.db_error && <p style={{ color: "#9a3a2a" }}>Database: {state.db_error}</p>}
-      </section>
-
-      {/* 1. Upload */}
-      <section style={box}>
-        <h2 style={h2}>1. Upload roster</h2>
-        <form onSubmit={upload} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-          <input ref={fileRef} type="file" name="file" accept=".xlsx" />
-          <button type="submit" disabled={!!busy} style={btn}>
-            Upload
-          </button>
-          <code style={{ fontSize: 12, color: "#555" }}>API: curl -F &quot;file=@roster.xlsx&quot; {typeof window !== "undefined" ? window.location.origin : ""}/api/upload</code>
-        </form>
-        {uploadResult && (
-          <p style={{ marginBottom: 0 }}>
-            Last upload: <strong>{uploadResult.status}</strong>
-            {uploadResult.upload_id ? ` (upload ${uploadResult.upload_id})` : ""}
-            {uploadResult.manager_notified?.length ? ` · error email sent to ${uploadResult.manager_notified.join(", ")}` : ""}
-            {uploadResult.gmail && uploadResult.status === "accepted" ? ` · ${uploadResult.gmail}` : ""}
+          </h1>
+          <p>
+            Offers at the standard fee, negotiation only up to the approved max, and anything about exclusivity or ad rights goes to the brand manager.
           </p>
-        )}
-      </section>
-
-      {/* 2. File errors */}
-      <section style={box}>
-        <h2 style={h2}>2. File errors</h2>
-        {errors.length ? (
-          <>
-            <p style={{ color: "#9a3a2a", marginTop: 0 }}>
-              “{up.filename}” was rejected. Nothing was sent to creators.
-            </p>
-            <Table head={["Sheet", "Row", "Problem"]} rows={errors.map((e) => [e.sheet ?? "-", e.row ?? "-", e.message])} />
-          </>
-        ) : (
-          <p style={muted}>No file errors{up ? ` in the latest upload (“${up.filename}”).` : "."}</p>
-        )}
-      </section>
-
-      {/* 3. Current upload */}
-      <section style={box}>
-        <h2 style={h2}>3. Current upload {up?.status === "accepted" ? `#${up.upload_id} · ${up.filename}` : ""}</h2>
-        {up?.status === "accepted" ? (
-          <Table
-            head={["Invite", "Creator", "Campaign", "Status", "Fee", "Last action", "Next timer due"]}
-            rows={up.invites.map((i: any) => [
-              i.invite_id,
-              `${i.creator} (${i.creator_id})`,
-              i.campaign,
-              <span key="s" style={{ color: STATUS_COLOR[i.status] ?? "#333", fontWeight: 600 }}>
-                {i.status}
-              </span>,
-              i.fee ?? (i.status === "waiting" ? `offered ${i.offered_fee}` : "-"),
-              i.last_action ?? "",
-              i.next_timer ? `${i.next_timer.what} at ${fmt(i.next_timer.due_at)}` : "-",
-            ])}
-          />
-        ) : (
-          <p style={muted}>No accepted upload yet.</p>
-        )}
-      </section>
-
-      {/* 6. Summary */}
-      <section style={box}>
-        <h2 style={h2}>6. Summary</h2>
-        {up?.summaries?.length ? (
-          up.summaries.map((s: any) => (
-            <div key={s.manager_email} style={{ marginBottom: 12 }}>
-              <div style={muted}>
-                To {s.manager_email} · {fmt(s.sent_at)} · subject “Creator outreach summary”
+          {accepted && (
+            <div className="progress">
+              <div className="bar">
+                <b style={{ width: `${pct}%` }} />
               </div>
-              <pre style={pre}>{s.text}</pre>
+              <strong>{pct}%</strong>
             </div>
-          ))
-        ) : (
-          <p style={muted}>The summary is sent once every invitation in the upload is closed.</p>
-        )}
-      </section>
+          )}
+        </section>
 
-      {/* 4. Outbox */}
-      <section style={box}>
-        <h2 style={h2}>4. Outbox ({state?.outbox?.length ?? 0})</h2>
-        <Table
-          head={["Time", "To", "Subject", "Status", "Body"]}
-          rows={(state?.outbox ?? []).map((m: any) => [
-            fmt(m.sent_at ?? m.created_at),
-            m.to_email,
-            m.subject,
-            <span key="s" title={m.error ?? ""} style={{ color: m.status === "sent" ? "#1e7d3a" : m.status === "blocked" ? "#a86400" : m.status === "failed" ? "#9a3a2a" : "#333" }}>
-              {m.status}
-              {m.error ? `: ${m.error}` : ""}
-              {m.drafted_by === "ai" ? " · AI wording" : ""}
-            </span>,
-            <details key="b">
-              <summary>view</summary>
-              <pre style={pre}>{m.body}</pre>
-              {m.note && <div style={muted}>{m.note}</div>}
-            </details>,
-          ])}
-        />
-      </section>
+        <form className="panel drop" onSubmit={upload}>
+          <div>
+            <div className="eyebrow">Step 1</div>
+            <h2>Upload creator roster</h2>
+          </div>
+          <label className="file">
+            <input ref={fileRef} type="file" name="file" accept=".xlsx" onChange={(e) => setFileName(e.target.files?.[0]?.name ?? "")} />
+            <strong>{fileName || "Choose .xlsx file"}</strong>
+            <span className="sub">Creators + Invitations sheets</span>
+          </label>
+          <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            <button className="btn" type="submit" disabled={!!busy || !fileName}>
+              {busy === "Uploading" ? "Uploading…" : "Upload & send offers"}
+            </button>
+            {uploadResult && (
+              <span className="sub" style={{ color: "#14131a" }}>
+                {uploadResult.status === "accepted" ? `Accepted · upload #${uploadResult.upload_id}` : "Rejected: see file errors"}
+              </span>
+            )}
+          </div>
+          <code className="api">API: POST /api/upload · multipart field &quot;file&quot;</code>
+        </form>
+      </div>
 
-      {/* 5. Inbox */}
-      <section style={box}>
-        <h2 style={h2}>5. Inbox ({state?.inbox?.length ?? 0})</h2>
-        <Table
-          head={["Time", "From", "Invite", "Text", "AI label", "Rule applied"]}
-          rows={(state?.inbox ?? []).map((m: any) => [
-            fmt(m.created_at),
-            m.from_email,
-            m.invite_id ?? "-",
-            <span key="t" style={{ whiteSpace: "pre-wrap" }}>{m.body}</span>,
-            m.ai_label ? <code key="l" style={{ fontSize: 11 }}>{JSON.stringify(m.ai_label)}</code> : "-",
-            m.status === "ignored" ? m.note : `Row ${m.rule_row}${m.note ? ` · ${m.note}` : ""}`,
-          ])}
-        />
-      </section>
-
-      <section style={box}>
-        <h2 style={h2}>Log</h2>
-        {state?.do_not_email?.length ? <p style={muted}>Do-not-email list: {state.do_not_email.join(", ")}</p> : null}
-        <Table head={["Time", "Level", "Event"]} rows={(state?.events ?? []).map((e: any) => [fmt(e.created_at), e.level, e.text])} />
-      </section>
-    </main>
-  );
-}
-
-function Table({ head, rows }: { head: string[]; rows: React.ReactNode[][] }) {
-  if (!rows.length) return <p style={muted}>Nothing yet.</p>;
-  return (
-    <div style={{ overflowX: "auto" }}>
-      <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
-        <thead>
-          <tr>
-            {head.map((h) => (
-              <th key={h} style={{ textAlign: "left", borderBottom: "1px solid #ddd", padding: "6px 8px", whiteSpace: "nowrap" }}>
-                {h}
-              </th>
+      {/* file errors */}
+      {errors.length > 0 && (
+        <section className="panel errors">
+          <div className="h">
+            <h3>File errors: nothing was sent to creators</h3>
+            <span className="sub">{up.filename}</span>
+          </div>
+          <ul style={{ margin: 0, paddingLeft: 18 }}>
+            {errors.map((e, i) => (
+              <li key={i}>
+                <span className="loc">
+                  {e.sheet ?? "File"}
+                  {e.row ? ` · row ${e.row}` : ""}
+                </span>
+                {e.message}
+              </li>
             ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r, i) => (
-            <tr key={i}>
-              {r.map((c, j) => (
-                <td key={j} style={{ borderBottom: "1px solid #eee", padding: "6px 8px", verticalAlign: "top" }}>
-                  {c}
-                </td>
+          </ul>
+          {uploadResult?.manager_notified?.length ? <p className="sub">Error email sent to {uploadResult.manager_notified.join(", ")}</p> : null}
+        </section>
+      )}
+
+      {/* stats */}
+      {accepted && (
+        <div className="stats">
+          <Stat n={count("CONFIRMED")} l="Confirmed" cls="s-lime" />
+          <Stat n={count("waiting")} l="Waiting" cls="s-blue" />
+          <Stat n={count("ESCALATED")} l="Escalated" cls="s-orange" />
+          <Stat n={count("DECLINED")} l="Declined" />
+          <Stat n={count("NO_RESPONSE")} l="No response" />
+        </div>
+      )}
+
+      {/* invitations + summary */}
+      <div className="grid2">
+        <section className="panel">
+          <div className="h">
+            <h3>Invitations</h3>
+            <span className="sub">
+              {lastCheck ? `Last check ${fmt(lastCheck.at)}` : ""} · refreshes every 20 s
+            </span>
+          </div>
+          {accepted ? (
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Invite</th>
+                    <th>Creator</th>
+                    <th>Status</th>
+                    <th>Fee</th>
+                    <th>Last action</th>
+                    <th>Next timer</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {invites.map((i) => (
+                    <tr key={i.invite_id}>
+                      <td className="mono">{i.invite_id}</td>
+                      <td>
+                        <div className="who">{i.creator}</div>
+                        <div className="small">{i.campaign}</div>
+                      </td>
+                      <td>
+                        <span className={`status st-${i.status}`}>{i.status}</span>
+                      </td>
+                      <td>
+                        {i.status === "CONFIRMED" ? <strong>{inr(i.fee)}</strong> : i.status === "waiting" ? <span className="small">offered {inr(i.offered_fee)}</span> : "-"}
+                      </td>
+                      <td className="small" style={{ maxWidth: 260 }}>
+                        {i.last_action}
+                      </td>
+                      <td className="small">{i.next_timer ? `${i.next_timer.what} · ${fmt(i.next_timer.due_at)}` : "-"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="empty">Upload a roster to start.</div>
+          )}
+        </section>
+
+        <section className="panel summary">
+          <div className="h">
+            <h3>Summary</h3>
+            <span className="sub">Creator outreach summary</span>
+          </div>
+          {up?.summaries?.length ? (
+            up.summaries.map((s: any) => (
+              <div key={s.manager_email} style={{ marginBottom: 14 }}>
+                <div className="sub">
+                  To {s.manager_email} · {fmt(s.sent_at)}
+                </div>
+                <pre>{s.text}</pre>
+              </div>
+            ))
+          ) : (
+            <p className="sub">Sent to each manager once every invitation is closed.</p>
+          )}
+        </section>
+      </div>
+
+      {/* outbox / inbox + log */}
+      <div className="grid2">
+        <section className="panel">
+          <div className="h">
+            <h3>Email</h3>
+            <div className="tabs">
+              <button className={tab === "outbox" ? "on" : ""} onClick={() => setTab("outbox")}>
+                Outbox {outbox.length}
+              </button>
+              <button className={tab === "inbox" ? "on" : ""} onClick={() => setTab("inbox")}>
+                Inbox {inbox.length}
+              </button>
+            </div>
+          </div>
+          {tab === "outbox" &&
+            (outbox.length ? (
+              outbox.map((m) => (
+                <details className="mail" key={m.id}>
+                  <summary>
+                    <span className="subj">{m.subject}</span>
+                    <span className="small">{fmt(m.sent_at ?? m.created_at)}</span>
+                    <span className="small">To {m.to_email}</span>
+                    <span style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                      {m.drafted_by === "ai" && <span className="tag ai">AI wording</span>}
+                      <span className={`tag ${m.status}`}>{m.status}</span>
+                    </span>
+                  </summary>
+                  {m.error && <p className="small">{m.error}</p>}
+                  <pre>{m.body}</pre>
+                  {m.note && <p className="small">{m.note}</p>}
+                </details>
+              ))
+            ) : (
+              <div className="empty">No emails sent yet.</div>
+            ))}
+          {tab === "inbox" &&
+            (inbox.length ? (
+              inbox.map((m) => (
+                <details className="mail" key={m.id}>
+                  <summary>
+                    <span className="subj">{m.subject || "(no subject)"}</span>
+                    <span className="small">{fmt(m.created_at)}</span>
+                    <span className="small">
+                      From {m.from_email}
+                      {m.invite_id ? ` · ${m.invite_id}` : ""}
+                    </span>
+                    <span style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                      {m.status === "ignored" ? <span className="tag blocked">ignored</span> : <span className="tag ai">rule {m.rule_row}</span>}
+                      {m.ai_label?.intent && <span className="tag">{m.ai_label.intent}{m.ai_label.fee ? ` ${m.ai_label.fee}` : ""}</span>}
+                    </span>
+                  </summary>
+                  <pre>{m.body}</pre>
+                  {m.note && <p className="small">{m.note}</p>}
+                  {m.ai_label && <code className="small">{JSON.stringify(m.ai_label)}</code>}
+                </details>
+              ))
+            ) : (
+              <div className="empty">No replies yet.</div>
+            ))}
+        </section>
+
+        <section className="panel log">
+          <div className="h">
+            <h3>Activity</h3>
+            <span className="sub">{lastCheck?.message ?? ""}</span>
+          </div>
+          {state?.do_not_email?.length ? <p className="small">Do-not-email: {state.do_not_email.join(", ")}</p> : null}
+          {state?.events?.length ? (
+            <ul>
+              {state.events.map((e: any, i: number) => (
+                <li key={i}>
+                  <span className={`lv ${e.level}`} />
+                  <span>
+                    {e.text}
+                    <div className="small">{fmt(e.created_at)}</div>
+                  </span>
+                </li>
               ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+            </ul>
+          ) : (
+            <div className="empty">Nothing yet.</div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }
 
-const box: React.CSSProperties = { background: "#fff", border: "1px solid #e6e4dc", borderRadius: 8, padding: "12px 16px", margin: "12px 0" };
-const h2: React.CSSProperties = { fontSize: 17, margin: "0 0 10px" };
-const muted: React.CSSProperties = { color: "#777", fontSize: 13 };
-const btn: React.CSSProperties = { padding: "6px 14px", borderRadius: 6, border: "1px solid #2f6b3f", background: "#2f6b3f", color: "#fff", cursor: "pointer" };
-const pre: React.CSSProperties = { whiteSpace: "pre-wrap", background: "#f6f5f0", padding: 8, borderRadius: 6, margin: "4px 0", fontSize: 12 };
+function Stat({ n, l, cls = "" }: { n: number; l: string; cls?: string }) {
+  return (
+    <div className={`stat ${cls}`}>
+      <div className="n">{n}</div>
+      <div className="l">{l}</div>
+    </div>
+  );
+}

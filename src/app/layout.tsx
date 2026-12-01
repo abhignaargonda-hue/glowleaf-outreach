@@ -1,13 +1,17 @@
 import type { ReactNode } from "react";
+import "./globals.css";
 
-export const metadata = { title: "Glowleaf Creator Outreach" };
+export const metadata = { title: "Glowleaf Outreach", description: "Creator outreach agent for Glowleaf." };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
-      <body style={{ fontFamily: "system-ui, sans-serif", margin: 0, padding: "1.5rem", background: "#fafaf7", color: "#1d1d1b" }}>
-        {children}
-      </body>
+    <html lang="en-IN">
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
+        <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+      </head>
+      <body>{children}</body>
     </html>
   );
 }
