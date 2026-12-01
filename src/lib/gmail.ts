@@ -109,7 +109,7 @@ export async function sendEmail(input: SendInput): Promise<SendResult> {
   if (fake) return fake.send(input);
   const { gmail, address } = await gmailClient();
   const headers = [
-    `From: Glowleaf <${address}>`,
+    `From: "Glowleaf Partnerships" <${address}>`,
     `To: ${input.to}`,
     `Subject: ${encodeHeader(input.subject)}`,
     "MIME-Version: 1.0",
